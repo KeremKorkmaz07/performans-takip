@@ -1,7 +1,7 @@
 // =========================================================================
 // İLERİ DÖNÜK VERİ ŞEMASI, ORTAK ALTYAPI VE SERİ / TAKVİM MOTORU
 // =========================================================================
-const CURRENT_SCHEMA_VERSION = 4;
+const CURRENT_SCHEMA_VERSION = 5;
 const STORAGE_KEY = 'performans_takip_v2_lbs';
 const LEGACY_STORAGE_KEYS = ['performans_takip_v1', 'performans_takip'];
 const BACKUP_STORAGE_KEY = 'performans_takip_auto_backup';
@@ -26,6 +26,7 @@ let quickInputUnit = 'lbs';
 let quickExactLbs = 0;
 let newExInputUnit = 'lbs';
 let newExExactLbs = 90;
+let selectedSourceRecordGroupId = null;
 
 // =========================================================================
 // BİRİM DÖNÜŞÜM YARDIMCILARI (KAYIPSIZ & HASSAS)
@@ -92,6 +93,82 @@ function isValidHexColor(hex) {
 }
 
 // =========================================================================
+// BAĞLANTILI KAYIT GRUBU YARDIMCILARI (RECORD GROUP)
+// =========================================================================
+function ensureExerciseRecordGroupId(exercise) {
+    if (!exercise) return generateId('grp');
+    if (!exercise.recordGroupId || typeof exercise.recordGroupId !== 'string') {
+        exercise.recordGroupId = generateId('grp');
+    }
+    return exercise.recordGroupId;
+}
+
+function appendRecordToGroup(sourceExercise, recordData) {
+    const nowIso = recordData.timestamp || new Date().toISOString();
+    const groupId = ensureExerciseRecordGroupId(sourceExercise);
+    let linkedCount = 0;
+
+    (appState.profiles || []).forEach(prof => {
+        (prof.tabs || []).forEach(tab => {
+            (tab.exercises || []).forEach(ex => {
+                const sameGroup = ex.recordGroupId === groupId;
+                const exactSame = ex.id === sourceExercise.id;
+
+                if (sameGroup || exactSame) {
+                    if (!Array.isArray(ex.records)) ex.records = [];
+                    ex.records.push({
+                        id: exactSame ? recordData.id : generateId('rec'),
+                        timestamp: nowIso,
+                        weight: recordData.weight,
+                        reps: recordData.reps,
+                        estimated1RM: recordData.estimated1RM,
+                        note: recordData.note || ''
+                    });
+                    ex.updatedAt = nowIso;
+                    tab.updatedAt = nowIso;
+                    linkedCount += 1;
+                }
+            });
+        });
+    });
+
+    return linkedCount;
+}
+
+function getOtherProfileExercises(currentTabId = null) {
+    const results = [];
+    const seenGroups = new Set();
+
+    (appState.profiles || []).forEach(prof => {
+        (prof.tabs || []).forEach(tab => {
+            if (currentTabId && tab.id === currentTabId) return;
+            (tab.exercises || []).forEach(ex => {
+                const grpId = ensureExerciseRecordGroupId(ex);
+                const latest = (ex.records && ex.records.length > 0)
+                    ? ex.records[ex.records.length - 1]
+                    : null;
+
+                results.push({
+                    id: ex.id,
+                    name: ex.name,
+                    recordGroupId: grpId,
+                    profileName: prof.name,
+                    tabName: tab.name,
+                    displayUnit: getExerciseDisplayUnit(ex),
+                    latestWeight: latest ? latest.weight : 0,
+                    latestReps: latest ? latest.reps : 10,
+                    recordsCount: (ex.records || []).length,
+                    isDuplicateGroup: seenGroups.has(grpId)
+                });
+                seenGroups.add(grpId);
+            });
+        });
+    });
+
+    return results;
+}
+
+// =========================================================================
 // İLERİ VE GERİYE DÖNÜK VERİ GÖÇÜ (SCHEMA MIGRATION ENGINE)
 // =========================================================================
 function migrateAndNormalizeState(rawInput) {
@@ -145,6 +222,9 @@ function migrateAndNormalizeState(rawInput) {
                 return {
                     ...ex,
                     id: ex.id || generateId(`ex_${eIdx}`),
+                    recordGroupId: (ex.recordGroupId && typeof ex.recordGroupId === 'string')
+                        ? ex.recordGroupId
+                        : generateId(`grp_${pIdx}_${tIdx}_${eIdx}`),
                     name: String(ex.name || 'İsimsiz Egzersiz'),
                     baseUnit: 'lbs',
                     displayUnit: exDisplayUnit,
@@ -221,6 +301,7 @@ function getDefaultData() {
                         exercises: [
                             {
                                 id: 'ex_incline',
+                                recordGroupId: 'grp_incline',
                                 name: 'Incline Bench Press',
                                 baseUnit: 'lbs',
                                 displayUnit: 'lbs',
@@ -234,6 +315,7 @@ function getDefaultData() {
                             },
                             {
                                 id: 'ex_dips',
+                                recordGroupId: 'grp_dips',
                                 name: 'Dips',
                                 baseUnit: 'lbs',
                                 displayUnit: 'lbs',
@@ -246,6 +328,7 @@ function getDefaultData() {
                             },
                             {
                                 id: 'ex_lateral',
+                                recordGroupId: 'grp_lateral',
                                 name: 'Lateral Raise',
                                 baseUnit: 'lbs',
                                 displayUnit: 'lbs',
@@ -363,11 +446,10 @@ function parseDateKey(dateKey) {
     return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
 }
 
-// Haftanın başlangıcı: Pazartesi (00:00:00 yerel saat)
 function getMondayOfWeek(dateInput) {
     const d = dateInput instanceof Date ? new Date(dateInput) : new Date(dateInput);
     const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
-    const dayOfWeek = monday.getDay(); // Pazar=0, Pazartesi=1 ... Cumartesi=6
+    const dayOfWeek = monday.getDay();
     const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
     monday.setDate(monday.getDate() + diffToMonday);
     return monday;
@@ -394,10 +476,8 @@ function updateStreakColors(newColors) {
     saveState();
 }
 
-// profileId verilirse sadece o profil, verilmezse tüm profiller taranır
 function collectWorkoutActivity(profileId = 'all') {
-    const dayStats = new Map(); // dateKey -> { count, exercises: Set, profiles: Set, notes: [] }
-
+    const dayStats = new Map();
     const profiles = (appState && appState.profiles) ? appState.profiles : [];
     profiles.forEach(prof => {
         if (profileId !== 'all' && prof.id !== profileId) return;
@@ -432,13 +512,11 @@ function collectWorkoutActivity(profileId = 'all') {
     return dayStats;
 }
 
-// Haftada min. 2 farklı günde antrenman varsa o hafta seri sayar
 function computeWeeklyStreakSummary(profileId = 'all', minDays = WEEKLY_STREAK_MIN_DAYS) {
     const dayStats = collectWorkoutActivity(profileId);
     const activeDayKeys = Array.from(dayStats.keys()).sort();
-
-    // Hafta başlangıcı (YYYY-MM-DD) -> { weekStart, weekEnd, days: Set, setsCount }
     const weeksMap = new Map();
+
     activeDayKeys.forEach(key => {
         const dt = parseDateKey(key);
         const monday = getMondayOfWeek(dt);
@@ -474,8 +552,6 @@ function computeWeeklyStreakSummary(profileId = 'all', minDays = WEEKLY_STREAK_M
     const currentWeekDaysCount = currentWeekObj.days.size;
     const currentWeekCompleted = currentWeekDaysCount >= minDays;
 
-    // Seri hesaplama: mevcut hafta henüz bitmediği için tamamlanmadıysa bile seriyi kırmaz;
-    // geçmiş haftalarda minDays altında kalınırsa zincir kırılır.
     let currentStreak = currentWeekCompleted ? 1 : 0;
     let checkMonday = new Date(currentMonday);
     checkMonday.setDate(checkMonday.getDate() - 7);
@@ -493,7 +569,6 @@ function computeWeeklyStreakSummary(profileId = 'all', minDays = WEEKLY_STREAK_M
         }
     }
 
-    // En uzun seri (tüm haftalar kronolojik sırayla)
     const sortedWeeks = Array.from(weeksMap.values()).sort((a, b) => a.monday - b.monday);
     let bestStreak = 0;
     let runningStreak = 0;
@@ -537,6 +612,70 @@ function computeWeeklyStreakSummary(profileId = 'all', minDays = WEEKLY_STREAK_M
         dayStats,
         weeksMap,
         currentWeekKey
+    };
+}
+
+function computeLastMonthWeeklyStreakScore(stateObj, profileId = 'all', minDays = WEEKLY_STREAK_MIN_DAYS) {
+    const now = new Date();
+    const cutoffMs = now.getTime() - 30 * 86400000;
+    const dayStats = new Map();
+
+    (stateObj.profiles || []).forEach(prof => {
+        if (profileId !== 'all' && prof.id !== profileId) return;
+        (prof.tabs || []).forEach(tab => {
+            (tab.exercises || []).forEach(ex => {
+                (ex.records || []).forEach(rec => {
+                    const t = new Date(rec.timestamp).getTime();
+                    if (isNaN(t) || t < cutoffMs) return;
+                    const key = toLocalDateKey(new Date(t));
+                    if (!key) return;
+                    if (!dayStats.has(key)) {
+                        dayStats.set(key, { setsCount: 0 });
+                    }
+                    dayStats.get(key).setsCount += 1;
+                });
+            });
+        });
+    });
+
+    const weeksMap = new Map();
+    Array.from(dayStats.keys()).sort().forEach(key => {
+        const monday = getMondayOfWeek(parseDateKey(key));
+        const wkKey = toLocalDateKey(monday);
+        if (!weeksMap.has(wkKey)) {
+            weeksMap.set(wkKey, { monday, days: new Set(), setsCount: 0 });
+        }
+        const w = weeksMap.get(wkKey);
+        w.days.add(key);
+        w.setsCount += dayStats.get(key).setsCount;
+    });
+
+    const currentMonday = getMondayOfWeek(now);
+    const currentWeekKey = toLocalDateKey(currentMonday);
+    const currentWeekDays = weeksMap.get(currentWeekKey)?.days.size || 0;
+
+    let streakWeeks = currentWeekDays >= minDays ? 1 : 0;
+    let checkMonday = new Date(currentMonday);
+    checkMonday.setDate(checkMonday.getDate() - 7);
+
+    while (checkMonday.getTime() >= cutoffMs - 7 * 86400000) {
+        const wkKey = toLocalDateKey(checkMonday);
+        const daysInWeek = weeksMap.get(wkKey)?.days.size || 0;
+        if (daysInWeek >= minDays) {
+            streakWeeks += 1;
+            checkMonday.setDate(checkMonday.getDate() - 7);
+        } else {
+            break;
+        }
+    }
+
+    const totalSetsLast30Days = Array.from(dayStats.values()).reduce((acc, d) => acc + d.setsCount, 0);
+
+    return {
+        streakWeeks,
+        activeDaysLast30Days: dayStats.size,
+        totalSetsLast30Days,
+        currentWeekDays
     };
 }
 
@@ -801,8 +940,7 @@ function logSameSet(exerciseId) {
         note: ''
     };
 
-    ex.records.push(newRecord);
-    ex.updatedAt = nowIso;
+    appendRecordToGroup(ex, newRecord);
     saveState();
     renderExercises();
     showToast(`Kaydedildi! (${formatWeightWithUnit(latest.weight, exUnit)} × ${latest.reps} rep)`);
@@ -906,8 +1044,7 @@ function saveQuickEdit(event) {
         note: note
     };
 
-    ex.records.push(newRecord);
-    ex.updatedAt = nowIso;
+    appendRecordToGroup(ex, newRecord);
     saveState();
     closeModal('quickEditModal');
     renderExercises();
@@ -1233,6 +1370,7 @@ function confirmDeleteTab() {
 }
 
 function openAddExerciseModal() {
+    selectedSourceRecordGroupId = null;
     document.getElementById('newExName').value = '';
     document.getElementById('newExNote').value = '';
     newExInputUnit = getDisplayUnit();
@@ -1242,7 +1380,59 @@ function openAddExerciseModal() {
     document.getElementById('newExReps').value = '10';
     updateNewExUnitButtonsUI();
     updateNewExConversionHint();
+    renderOtherProfileExercisePicker();
     openModal('addExerciseModal');
+}
+
+function renderOtherProfileExercisePicker() {
+    const container = document.getElementById('otherProfileExercisesList');
+    if (!container) return;
+
+    const currentTab = getActiveTab();
+    const candidates = getOtherProfileExercises(currentTab ? currentTab.id : null);
+    container.innerHTML = '';
+
+    if (candidates.length === 0) {
+        container.innerHTML = '<p class="text-[11px] text-zinc-500">Diğer program/günlerde kayıtlı egzersiz bulunamadı.</p>';
+        return;
+    }
+
+    candidates.forEach(item => {
+        const isSelected = selectedSourceRecordGroupId && selectedSourceRecordGroupId === item.recordGroupId;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.onclick = () => selectExerciseFromOtherProfile(item);
+        btn.className = isSelected
+            ? 'w-full text-left px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500 text-emerald-300 text-xs flex items-center justify-between gap-2 transition'
+            : 'w-full text-left px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800/90 border border-zinc-800 text-zinc-200 text-xs flex items-center justify-between gap-2 transition';
+
+        btn.innerHTML = `
+            <div class="min-w-0">
+                <div class="font-bold truncate">${escapeHTML(item.name)}</div>
+                <div class="text-[10px] text-zinc-400 truncate">${escapeHTML(item.profileName)} › ${escapeHTML(item.tabName)} • ${item.recordsCount} kayıt</div>
+            </div>
+            <span class="shrink-0 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-700/80 text-[10px] font-bold text-emerald-400">
+                ${isSelected ? 'Seçildi (Bağlı)' : 'Seç'}
+            </span>
+        `;
+        container.appendChild(btn);
+    });
+}
+
+function selectExerciseFromOtherProfile(item) {
+    selectedSourceRecordGroupId = item.recordGroupId;
+    document.getElementById('newExName').value = item.name;
+    newExInputUnit = item.displayUnit || getDisplayUnit();
+    newExExactLbs = parseFloat(item.latestWeight) || 0;
+
+    document.getElementById('newExWeight').value = newExInputUnit === 'kg'
+        ? formatCleanNumber(lbsToKgExact(newExExactLbs), true)
+        : formatCleanNumber(newExExactLbs, false);
+    document.getElementById('newExReps').value = item.latestReps || 10;
+
+    updateNewExUnitButtonsUI();
+    updateNewExConversionHint();
+    renderOtherProfileExercisePicker();
 }
 
 function onNewExWeightInput() {
@@ -1294,47 +1484,67 @@ function handleAddExercise(event) {
 
     if (!name) return;
 
+    const recordGroupId = selectedSourceRecordGroupId || generateId('grp');
+    const initialRecords = [
+        {
+            id: generateId('rec'),
+            timestamp: nowIso,
+            weight: weightLbs,
+            reps: reps,
+            estimated1RM: calculate1RM(weightLbs, reps),
+            note: note
+        }
+    ];
+
     const newEx = {
         id: generateId('ex'),
+        recordGroupId: recordGroupId,
         name: name,
         baseUnit: 'lbs',
         displayUnit: newExInputUnit,
         createdAt: nowIso,
         updatedAt: nowIso,
-        records: [
-            {
-                id: generateId('rec'),
-                timestamp: nowIso,
-                weight: weightLbs,
-                reps: reps,
-                estimated1RM: calculate1RM(weightLbs, reps),
-                note: note
-            }
-        ]
+        records: initialRecords
     };
 
-    tab.exercises.push(newEx);
-    tab.updatedAt = nowIso;
+    // Bağlantılı bir gruptan eklendiyse, bu ilk seti gruptaki diğer egzersizlere de yansıt
+    if (selectedSourceRecordGroupId) {
+        appendRecordToGroup(newEx, initialRecords[0]);
+    } else {
+        tab.exercises.push(newEx);
+        tab.updatedAt = nowIso;
+    }
+
+    // newEx henüz tab.exercises içinde değilse ekle
+    if (!tab.exercises.some(e => e.id === newEx.id)) {
+        tab.exercises.push(newEx);
+        tab.updatedAt = nowIso;
+    }
+
+    selectedSourceRecordGroupId = null;
     saveState();
     closeModal('addExerciseModal');
     renderExercises();
     showToast(`"${name}" (${formatWeightWithUnit(weightLbs, newExInputUnit)}) eklendi!`);
 }
 
+// Sadece aktif sekmeden siler; diğer profillerdeki/günlerdeki kopyaların kayıtları yaşamaya devam eder
 function confirmDeleteExercise() {
     const tab = getActiveTab();
+    if (!tab) return;
     const ex = tab.exercises.find(e => e.id === currentChartExerciseId);
     if (!ex) return;
 
     closeModal('chartModal');
     openConfirmModal(
         'Egzersizi Sil',
-        `"${ex.name}" egzersizini ve tüm geçmiş grafik verilerini silmek istediğine emin misin?`,
+        `"${ex.name}" egzersizini bu sekmeden silmek istediğine emin misin? (Diğer programlardaki kopyalarının kayıtları korunur.)`,
         () => {
             tab.exercises = tab.exercises.filter(e => e.id !== ex.id);
+            tab.updatedAt = new Date().toISOString();
             saveState();
             renderExercises();
-            showToast('Egzersiz silindi.');
+            showToast('Egzersiz bu sekmeden silindi.');
         }
     );
 }
