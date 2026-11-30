@@ -28,6 +28,7 @@ let currentEditingExerciseId = null;
 let currentChartExerciseId = null;
 let tabModalMode = 'add';
 let chartInstance = null;
+let exerciseSortable = null;
 let isExportingPdf = false;
 
 // Kayıpsız dönüşüm için modal içi tam hassasiyetli durum değişkenleri
@@ -190,7 +191,6 @@ function syncGroupRecordsEverywhere(groupId, recordsList) {
     });
 }
 
-// Uygulama açılışında aynı recordGroupId'ye sahip kopyaların eksik kayıtlarını tamamlar
 function syncAllLinkedGroups() {
     if (!appState || !Array.isArray(appState.profiles)) return;
     const groupCounts = new Map();
@@ -922,6 +922,12 @@ function renderExercises() {
     const activeTab = getActiveTab();
 
     if (!listEl) return;
+
+    if (exerciseSortable) {
+        exerciseSortable.destroy();
+        exerciseSortable = null;
+    }
+
     listEl.innerHTML = '';
 
     if (!activeTab) {
@@ -954,17 +960,27 @@ function renderExercises() {
         const exUnit = getExerciseDisplayUnit(ex);
 
         const card = document.createElement('div');
+        card.dataset.exerciseId = ex.id;
         card.className = 'bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3 shadow-sm transition group';
 
         card.innerHTML = `
-            <button onclick="openChartModal('${ex.id}')" class="w-full text-left flex items-center justify-between gap-2 group/title">
-                <span class="font-bold text-base text-zinc-100 group-hover/title:text-emerald-400 leading-snug break-words transition">${escapeHTML(ex.name)}</span>
-                <span class="shrink-0 p-1.5 rounded-lg bg-zinc-950/80 border border-zinc-800/80 text-zinc-400 group-hover/title:text-emerald-400 group-hover/title:border-emerald-500/30 transition">
+            <div class="w-full flex items-center gap-2">
+                <!-- Spotify Tarzı Sürükle-Bırak Tutma İkonu -->
+                <div class="drag-handle touch-none select-none cursor-grab active:cursor-grabbing shrink-0 p-1.5 -ml-1 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 transition" title="Sıralamak için sürükle">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/>
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 8h16M4 16h16"/>
                     </svg>
-                </span>
-            </button>
+                </div>
+
+                <button onclick="openChartModal('${ex.id}')" class="flex-1 min-w-0 text-left flex items-center justify-between gap-2 group/title">
+                    <span class="font-bold text-base text-zinc-100 group-hover/title:text-emerald-400 leading-snug break-words transition">${escapeHTML(ex.name)}</span>
+                    <span class="shrink-0 p-1.5 rounded-lg bg-zinc-950/80 border border-zinc-800/80 text-zinc-400 group-hover/title:text-emerald-400 group-hover/title:border-emerald-500/30 transition">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/>
+                        </svg>
+                    </span>
+                </button>
+            </div>
 
             <div class="flex items-center justify-between gap-1.5 pt-2.5 border-t border-zinc-800/60">
                 <div class="flex items-center gap-1.5 min-w-0">
@@ -997,6 +1013,41 @@ function renderExercises() {
         `;
 
         listEl.appendChild(card);
+    });
+
+    initExerciseSortable();
+}
+
+function initExerciseSortable() {
+    const listEl = document.getElementById('exerciseList');
+    if (!listEl || typeof Sortable === 'undefined') return;
+
+    const activeTab = getActiveTab();
+    if (!activeTab || !Array.isArray(activeTab.exercises) || activeTab.exercises.length < 2) return;
+
+    exerciseSortable = Sortable.create(listEl, {
+        handle: '.drag-handle',
+        animation: 180,
+        ghostClass: 'opacity-40',
+        chosenClass: 'ring-2',
+        dragClass: 'shadow-2xl',
+        onEnd: function () {
+            const tab = getActiveTab();
+            if (!tab) return;
+
+            const orderedIds = Array.from(listEl.children)
+                .map(el => el.dataset.exerciseId)
+                .filter(Boolean);
+
+            const byId = new Map(tab.exercises.map(ex => [ex.id, ex]));
+            const reordered = orderedIds.map(id => byId.get(id)).filter(Boolean);
+
+            if (reordered.length === tab.exercises.length) {
+                tab.exercises = reordered;
+                tab.updatedAt = new Date().toISOString();
+                saveState();
+            }
+        }
     });
 }
 
@@ -1599,7 +1650,6 @@ function handleAddExercise(event) {
     const recordGroupId = selectedSourceRecordGroupId || generateId('grp');
     const existingGroupRecords = isLinked ? getUnifiedRecordsForGroup(recordGroupId) : [];
 
-    // Bağlantılı egzersizde mevcut tüm geçmiş kayıtları birebir aktar; fazladan sahte set ekleme
     let initialRecords;
     if (isLinked && existingGroupRecords.length > 0) {
         initialRecords = existingGroupRecords.map(r => ({
