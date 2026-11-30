@@ -14,6 +14,15 @@ const DEFAULT_STREAK_COLORS = {
     flame: '#f59e0b'
 };
 
+// Opsiyonel bulut / leaderboard sabitleri
+const CLOUD_BACKUP_URL = 'BURAYA_APPS_SCRIPT_WEB_APP_URL_YAPISTIR';
+const CLOUD_USER_ID_KEY = 'performans_takip_cloud_user_id';
+const CLOUD_USER_NAME_KEY = 'performans_takip_cloud_user_name';
+
+const LEADERBOARD_API_URL = '';
+const LEADERBOARD_NICK_KEY = 'performans_takip_lb_nick';
+const LEADERBOARD_DEVICE_ID_KEY = 'performans_takip_lb_device_id';
+
 let appState = null;
 let currentEditingExerciseId = null;
 let currentChartExerciseId = null;
@@ -101,6 +110,20 @@ function ensureExerciseRecordGroupId(exercise) {
         exercise.recordGroupId = generateId('grp');
     }
     return exercise.recordGroupId;
+}
+
+function findSourceExerciseByGroupId(groupId) {
+    if (!groupId || !appState) return null;
+    for (const prof of (appState.profiles || [])) {
+        for (const tab of (prof.tabs || [])) {
+            for (const ex of (tab.exercises || [])) {
+                if (ex.recordGroupId === groupId && Array.isArray(ex.records) && ex.records.length > 0) {
+                    return ex;
+                }
+            }
+        }
+    }
+    return null;
 }
 
 function appendRecordToGroup(sourceExercise, recordData) {
@@ -793,6 +816,7 @@ function renderProfiles() {
     const deleteBtn = document.getElementById('deleteProfileBtn');
     const activeProf = getActiveProfile();
 
+    if (!select) return;
     select.innerHTML = '';
     appState.profiles.forEach(prof => {
         const option = document.createElement('option');
@@ -804,10 +828,12 @@ function renderProfiles() {
         select.appendChild(option);
     });
 
-    if (appState.profiles.length > 1) {
-        deleteBtn.classList.remove('hidden');
-    } else {
-        deleteBtn.classList.add('hidden');
+    if (deleteBtn) {
+        if (appState.profiles.length > 1) {
+            deleteBtn.classList.remove('hidden');
+        } else {
+            deleteBtn.classList.add('hidden');
+        }
     }
 }
 
@@ -817,12 +843,13 @@ function renderTabs() {
     const prof = getActiveProfile();
     const activeTab = getActiveTab();
 
+    if (!container) return;
     container.innerHTML = '';
     if (!prof || prof.tabs.length === 0) {
-        manageBtn.classList.add('hidden');
+        if (manageBtn) manageBtn.classList.add('hidden');
         return;
     }
-    manageBtn.classList.remove('hidden');
+    if (manageBtn) manageBtn.classList.remove('hidden');
 
     prof.tabs.forEach(tab => {
         const isActive = activeTab && tab.id === activeTab.id;
@@ -841,10 +868,11 @@ function renderExercises() {
     const addBtn = document.getElementById('addExerciseBtn');
     const activeTab = getActiveTab();
 
+    if (!listEl) return;
     listEl.innerHTML = '';
 
     if (!activeTab) {
-        addBtn.classList.add('hidden');
+        if (addBtn) addBtn.classList.add('hidden');
         listEl.innerHTML = `
             <div class="text-center py-12 px-4 bg-zinc-900/50 border border-zinc-800/80 rounded-2xl">
                 <p class="text-zinc-400 text-sm mb-3">Bu profilde henüz bir antrenman günü yok.</p>
@@ -854,7 +882,7 @@ function renderExercises() {
         return;
     }
 
-    addBtn.classList.remove('hidden');
+    if (addBtn) addBtn.classList.remove('hidden');
 
     if (activeTab.exercises.length === 0) {
         listEl.innerHTML = `
@@ -956,7 +984,8 @@ function openQuickEditModal(exerciseId) {
 
     document.getElementById('quickEditTitle').textContent = ex.name;
     document.getElementById('editRepsInput').value = latest.reps;
-    document.getElementById('editNoteInput').value = '';
+    const noteEl = document.getElementById('editNoteInput');
+    if (noteEl) noteEl.value = '';
 
     quickInputUnit = getExerciseDisplayUnit(ex);
     quickExactLbs = parseFloat(latest.weight) || 0;
@@ -989,6 +1018,7 @@ function setQuickInputUnit(unit) {
 function updateQuickUnitButtonsUI() {
     const lbsBtn = document.getElementById('quickUnitLbsBtn');
     const kgBtn = document.getElementById('quickUnitKgBtn');
+    if (!lbsBtn || !kgBtn) return;
     if (quickInputUnit === 'lbs') {
         lbsBtn.className = 'px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-500 text-zinc-950 transition';
         kgBtn.className = 'px-2.5 py-1 rounded-md text-[11px] font-bold text-zinc-400 hover:text-white transition';
@@ -1015,10 +1045,12 @@ function updateLive1RMPreview() {
     const estLbs = calculate1RM(quickExactLbs, r);
 
     const hintEl = document.getElementById('quickConversionHint');
-    if (quickInputUnit === 'kg') {
-        hintEl.innerHTML = `Dönüşüm: <strong class="text-emerald-400">${formatCleanNumber(quickExactLbs, false)} lbs</strong> olarak kaydedilecek`;
-    } else {
-        hintEl.textContent = `Karşılığı: ≈ ${formatCleanNumber(lbsToKgExact(quickExactLbs), true)} kg`;
+    if (hintEl) {
+        if (quickInputUnit === 'kg') {
+            hintEl.innerHTML = `Dönüşüm: <strong class="text-emerald-400">${formatCleanNumber(quickExactLbs, false)} lbs</strong> olarak kaydedilecek`;
+        } else {
+            hintEl.textContent = `Karşılığı: ≈ ${formatCleanNumber(lbsToKgExact(quickExactLbs), true)} kg`;
+        }
     }
 
     document.getElementById('live1RMValue').textContent = formatWeightWithUnit(estLbs, quickInputUnit);
@@ -1031,7 +1063,8 @@ function saveQuickEdit(event) {
     if (!ex) return;
 
     const reps = parseInt(document.getElementById('editRepsInput').value, 10) || 1;
-    const note = (document.getElementById('editNoteInput').value || '').trim();
+    const noteEl = document.getElementById('editNoteInput');
+    const note = noteEl ? (noteEl.value || '').trim() : '';
     const weightLbs = quickExactLbs;
     const nowIso = new Date().toISOString();
 
@@ -1087,7 +1120,9 @@ function toggleChartExerciseUnit() {
 }
 
 function renderProgressionChart(records, unit) {
-    const ctx = document.getElementById('progressionChart').getContext('2d');
+    const canvasEl = document.getElementById('progressionChart');
+    if (!canvasEl) return;
+    const ctx = canvasEl.getContext('2d');
     if (chartInstance) {
         chartInstance.destroy();
     }
@@ -1166,6 +1201,7 @@ function renderProgressionChart(records, unit) {
 
 function renderHistoryList(exercise, unit) {
     const container = document.getElementById('historyList');
+    if (!container) return;
     container.innerHTML = '';
 
     if (!exercise.records || exercise.records.length === 0) {
@@ -1372,7 +1408,8 @@ function confirmDeleteTab() {
 function openAddExerciseModal() {
     selectedSourceRecordGroupId = null;
     document.getElementById('newExName').value = '';
-    document.getElementById('newExNote').value = '';
+    const noteEl = document.getElementById('newExNote');
+    if (noteEl) noteEl.value = '';
     newExInputUnit = getDisplayUnit();
     const defaultVal = newExInputUnit === 'kg' ? 40 : 90;
     newExExactLbs = newExInputUnit === 'kg' ? kgToLbsExact(defaultVal) : defaultVal;
@@ -1455,6 +1492,7 @@ function setNewExInputUnit(unit) {
 function updateNewExUnitButtonsUI() {
     const lbsBtn = document.getElementById('newExUnitLbsBtn');
     const kgBtn = document.getElementById('newExUnitKgBtn');
+    if (!lbsBtn || !kgBtn) return;
     if (newExInputUnit === 'lbs') {
         lbsBtn.className = 'px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500 text-zinc-950 transition';
         kgBtn.className = 'px-1.5 py-0.5 rounded text-[10px] font-bold text-zinc-400 hover:text-white transition';
@@ -1466,6 +1504,7 @@ function updateNewExUnitButtonsUI() {
 
 function updateNewExConversionHint() {
     const hintEl = document.getElementById('newExConversionHint');
+    if (!hintEl) return;
     hintEl.textContent = newExInputUnit === 'kg'
         ? `Kayıt: ${formatCleanNumber(newExExactLbs, false)} lbs`
         : `≈ ${formatCleanNumber(lbsToKgExact(newExExactLbs), true)} kg`;
@@ -1478,23 +1517,36 @@ function handleAddExercise(event) {
 
     const name = document.getElementById('newExName').value.trim();
     const reps = parseInt(document.getElementById('newExReps').value, 10) || 1;
-    const note = (document.getElementById('newExNote').value || '').trim();
+    const noteEl = document.getElementById('newExNote');
+    const note = noteEl ? (noteEl.value || '').trim() : '';
     const weightLbs = newExExactLbs;
     const nowIso = new Date().toISOString();
 
     if (!name) return;
 
+    const isLinked = Boolean(selectedSourceRecordGroupId);
     const recordGroupId = selectedSourceRecordGroupId || generateId('grp');
-    const initialRecords = [
-        {
+    const sourceEx = isLinked ? findSourceExerciseByGroupId(recordGroupId) : null;
+
+    const copiedHistory = (sourceEx && Array.isArray(sourceEx.records))
+        ? sourceEx.records.map(r => ({
             id: generateId('rec'),
-            timestamp: nowIso,
-            weight: weightLbs,
-            reps: reps,
-            estimated1RM: calculate1RM(weightLbs, reps),
-            note: note
-        }
-    ];
+            timestamp: r.timestamp,
+            weight: r.weight,
+            reps: r.reps,
+            estimated1RM: typeof r.estimated1RM === 'number' ? r.estimated1RM : calculate1RM(r.weight, r.reps),
+            note: r.note || ''
+        }))
+        : [];
+
+    const firstSetRecord = {
+        id: generateId('rec'),
+        timestamp: nowIso,
+        weight: weightLbs,
+        reps: reps,
+        estimated1RM: calculate1RM(weightLbs, reps),
+        note: note
+    };
 
     const newEx = {
         id: generateId('ex'),
@@ -1504,21 +1556,14 @@ function handleAddExercise(event) {
         displayUnit: newExInputUnit,
         createdAt: nowIso,
         updatedAt: nowIso,
-        records: initialRecords
+        records: [...copiedHistory, firstSetRecord]
     };
 
-    // Bağlantılı bir gruptan eklendiyse, bu ilk seti gruptaki diğer egzersizlere de yansıt
-    if (selectedSourceRecordGroupId) {
-        appendRecordToGroup(newEx, initialRecords[0]);
-    } else {
-        tab.exercises.push(newEx);
-        tab.updatedAt = nowIso;
-    }
+    tab.exercises.push(newEx);
+    tab.updatedAt = nowIso;
 
-    // newEx henüz tab.exercises içinde değilse ekle
-    if (!tab.exercises.some(e => e.id === newEx.id)) {
-        tab.exercises.push(newEx);
-        tab.updatedAt = nowIso;
+    if (isLinked) {
+        appendRecordToGroup(newEx, firstSetRecord);
     }
 
     selectedSourceRecordGroupId = null;
@@ -1528,7 +1573,6 @@ function handleAddExercise(event) {
     showToast(`"${name}" (${formatWeightWithUnit(weightLbs, newExInputUnit)}) eklendi!`);
 }
 
-// Sadece aktif sekmeden siler; diğer profillerdeki/günlerdeki kopyaların kayıtları yaşamaya devam eder
 function confirmDeleteExercise() {
     const tab = getActiveTab();
     if (!tab) return;
@@ -2091,6 +2135,190 @@ async function exportChartsPDF() {
 }
 
 // =========================================================================
+// BULUT YEDEKLEME & LEADERBOARD YARDIMCILARI
+// =========================================================================
+function getOrCreateCloudUserId() {
+    let uid = localStorage.getItem(CLOUD_USER_ID_KEY);
+    if (!uid) {
+        uid = generateId('usr');
+        localStorage.setItem(CLOUD_USER_ID_KEY, uid);
+    }
+    return uid;
+}
+
+function countWorkoutStatsForCloud() {
+    let totalSets = 0;
+    let totalExercises = 0;
+
+    (appState.profiles || []).forEach(prof => {
+        (prof.tabs || []).forEach(tab => {
+            (tab.exercises || []).forEach(ex => {
+                totalExercises += 1;
+                totalSets += (ex.records || []).length;
+            });
+        });
+    });
+
+    const streakSummary = typeof computeWeeklyStreakSummary === 'function'
+        ? computeWeeklyStreakSummary('all')
+        : { currentStreak: 0 };
+
+    return {
+        totalSets,
+        totalExercises,
+        weeklyStreak: streakSummary.currentStreak || 0
+    };
+}
+
+async function backupToCloud() {
+    if (!CLOUD_BACKUP_URL || CLOUD_BACKUP_URL.startsWith('BURAYA_')) {
+        showToast('Önce app.js içindeki CLOUD_BACKUP_URL adresini tanımlayın.', 'error');
+        return;
+    }
+
+    let userName = (localStorage.getItem(CLOUD_USER_NAME_KEY) || '').trim();
+    if (!userName) {
+        const entered = prompt('Bulut yedeğinde görünmesi için adını veya takma adını yaz:');
+        if (!entered || !entered.trim()) {
+            showToast('İsim girilmediği için bulut yedeği iptal edildi.', 'error');
+            return;
+        }
+        userName = entered.trim();
+        localStorage.setItem(CLOUD_USER_NAME_KEY, userName);
+    }
+
+    const btn = document.getElementById('cloudBackupBtn');
+    if (btn) btn.classList.add('opacity-50', 'pointer-events-none');
+    showToast('Buluta yedekleniyor...');
+
+    try {
+        const stats = countWorkoutStatsForCloud();
+        const payload = {
+            userId: getOrCreateCloudUserId(),
+            userName,
+            totalSets: stats.totalSets,
+            totalExercises: stats.totalExercises,
+            weeklyStreak: stats.weeklyStreak,
+            state: appState
+        };
+
+        await fetch(CLOUD_BACKUP_URL, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+        });
+
+        showToast(`Buluta yedeklendi (${userName})!`);
+    } catch (err) {
+        console.error('Bulut yedekleme hatası:', err);
+        showToast('Buluta yedeklenirken hata oluştu!', 'error');
+    } finally {
+        if (btn) btn.classList.remove('opacity-50', 'pointer-events-none');
+    }
+}
+
+function getLeaderboardDeviceId() {
+    let id = localStorage.getItem(LEADERBOARD_DEVICE_ID_KEY);
+    if (!id) {
+        id = generateId('dev');
+        localStorage.setItem(LEADERBOARD_DEVICE_ID_KEY, id);
+    }
+    return id;
+}
+
+function getLeaderboardNickname(promptIfMissing = false) {
+    let nick = (localStorage.getItem(LEADERBOARD_NICK_KEY) || '').trim();
+    if (!nick && promptIfMissing) {
+        const entered = prompt('Sıralamada görünecek adını veya takma adını yaz:');
+        if (entered && entered.trim()) {
+            nick = entered.trim().slice(0, 24);
+            localStorage.setItem(LEADERBOARD_NICK_KEY, nick);
+        }
+    }
+    return nick;
+}
+
+async function syncMyStreakToLeaderboard(allowPrompt = false) {
+    if (!LEADERBOARD_API_URL || !appState) return false;
+    const nick = getLeaderboardNickname(allowPrompt);
+    if (!nick) return false;
+
+    const score = computeLastMonthWeeklyStreakScore(appState, 'all');
+    const payload = {
+        deviceId: getLeaderboardDeviceId(),
+        nickname: nick,
+        streakWeeks: score.streakWeeks,
+        activeDaysLast30Days: score.activeDaysLast30Days,
+        totalSetsLast30Days: score.totalSetsLast30Days,
+        updatedAt: new Date().toISOString()
+    };
+
+    try {
+        await fetch(LEADERBOARD_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        return true;
+    } catch (err) {
+        console.warn('Leaderboard gönderimi başarısız:', err);
+        return false;
+    }
+}
+
+async function fetchLeaderboardEntries() {
+    const myScore = computeLastMonthWeeklyStreakScore(appState, 'all');
+    const myNick = getLeaderboardNickname(false) || 'Sen';
+    const myId = getLeaderboardDeviceId();
+
+    const fallbackList = [{
+        deviceId: myId,
+        nickname: myNick,
+        ...myScore,
+        isMe: true
+    }];
+
+    if (!LEADERBOARD_API_URL) return fallbackList;
+
+    try {
+        const res = await fetch(LEADERBOARD_API_URL, { method: 'GET' });
+        if (!res.ok) return fallbackList;
+        const data = await res.json();
+        const remoteRows = Array.isArray(data.entries) ? data.entries : (Array.isArray(data) ? data : []);
+
+        const mapById = new Map();
+        remoteRows.forEach(row => {
+            if (!row || !row.deviceId) return;
+            mapById.set(String(row.deviceId), {
+                deviceId: String(row.deviceId),
+                nickname: String(row.nickname || 'Oyuncu').slice(0, 24),
+                streakWeeks: Number(row.streakWeeks) || 0,
+                activeDaysLast30Days: Number(row.activeDaysLast30Days) || 0,
+                totalSetsLast30Days: Number(row.totalSetsLast30Days) || 0,
+                isMe: String(row.deviceId) === myId
+            });
+        });
+
+        mapById.set(myId, {
+            deviceId: myId,
+            nickname: myNick,
+            ...myScore,
+            isMe: true
+        });
+
+        return Array.from(mapById.values()).sort((a, b) => {
+            if (b.streakWeeks !== a.streakWeeks) return b.streakWeeks - a.streakWeeks;
+            if (b.activeDaysLast30Days !== a.activeDaysLast30Days) return b.activeDaysLast30Days - a.activeDaysLast30Days;
+            return b.totalSetsLast30Days - a.totalSetsLast30Days;
+        });
+    } catch (err) {
+        console.warn('Leaderboard okunamadı:', err);
+        return fallbackList;
+    }
+}
+
+// =========================================================================
 // MODAL VE BİLDİRİM (TOAST) YÖNETİMİ
 // =========================================================================
 function openModal(id) {
@@ -2149,4 +2377,9 @@ window.addEventListener('click', (e) => {
         const el = document.getElementById(id);
         if (e.target === el) closeModal(id);
     });
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+    loadState();
+    renderApp();
 });
