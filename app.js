@@ -112,50 +112,87 @@ function ensureExerciseRecordGroupId(exercise) {
     return exercise.recordGroupId;
 }
 
-function findSourceExerciseByGroupId(groupId) {
-    if (!groupId || !appState) return null;
-    for (const prof of (appState.profiles || [])) {
-        for (const tab of (prof.tabs || [])) {
-            for (const ex of (tab.exercises || [])) {
-                if (ex.recordGroupId === groupId && Array.isArray(ex.records) && ex.records.length > 0) {
-                    return ex;
-                }
-            }
-        }
-    }
-    return null;
+function normalizeRecordEntry(rec, fallbackId = null) {
+    const w = parseFloat(rec && rec.weight) || 0;
+    const r = parseInt(rec && rec.reps, 10) || 1;
+    const est = (rec && typeof rec.estimated1RM === 'number' && !isNaN(rec.estimated1RM))
+        ? rec.estimated1RM
+        : calculate1RM(w, r);
+
+    return {
+        id: (rec && rec.id) || fallbackId || generateId('rec'),
+        timestamp: (rec && rec.timestamp) || new Date().toISOString(),
+        weight: w,
+        reps: r,
+        estimated1RM: est,
+        note: (rec && typeof rec.note === 'string') ? rec.note.trim() : ''
+    };
 }
 
-function appendRecordToGroup(sourceExercise, recordData) {
-    const nowIso = recordData.timestamp || new Date().toISOString();
-    const groupId = ensureExerciseRecordGroupId(sourceExercise);
-    let linkedCount = 0;
+function getUnifiedRecordsForGroup(groupId) {
+    if (!groupId || !appState) return [];
+    const uniqueMap = new Map();
 
     (appState.profiles || []).forEach(prof => {
         (prof.tabs || []).forEach(tab => {
             (tab.exercises || []).forEach(ex => {
-                const sameGroup = ex.recordGroupId === groupId;
-                const exactSame = ex.id === sourceExercise.id;
-
-                if (sameGroup || exactSame) {
-                    if (!Array.isArray(ex.records)) ex.records = [];
-                    ex.records.push({
-                        id: exactSame ? recordData.id : generateId('rec'),
-                        timestamp: nowIso,
-                        weight: recordData.weight,
-                        reps: recordData.reps,
-                        estimated1RM: recordData.estimated1RM,
-                        note: recordData.note || ''
-                    });
-                    ex.updatedAt = nowIso;
-                    tab.updatedAt = nowIso;
-                    linkedCount += 1;
-                }
+                if (ex.recordGroupId !== groupId) return;
+                (ex.records || []).forEach(rec => {
+                    const norm = normalizeRecordEntry(rec);
+                    const dedupKey = `${norm.timestamp}|${norm.weight}|${norm.reps}|${norm.note}`;
+                    if (!uniqueMap.has(dedupKey)) {
+                        uniqueMap.set(dedupKey, norm);
+                    }
+                });
             });
         });
     });
 
-    return linkedCount;
+    return Array.from(uniqueMap.values()).sort((a, b) => {
+        const tA = new Date(a.timestamp).getTime() || 0;
+        const tB = new Date(b.timestamp).getTime() || 0;
+        return tA - tB;
+    });
+}
+
+function syncGroupRecordsEverywhere(groupId, recordsList) {
+    if (!groupId || !appState) return;
+    const nowIso = new Date().toISOString();
+    const sorted = [...(recordsList || [])]
+        .map(r => normalizeRecordEntry(r))
+        .sort((a, b) => (new Date(a.timestamp).getTime() || 0) - (new Date(b.timestamp).getTime() || 0));
+
+    (appState.profiles || []).forEach(prof => {
+        (prof.tabs || []).forEach(tab => {
+            let tabModified = false;
+            (tab.exercises || []).forEach(ex => {
+                if (ex.recordGroupId === groupId) {
+                    ex.records = sorted.map(r => ({
+                        id: r.id || generateId('rec'),
+                        timestamp: r.timestamp,
+                        weight: r.weight,
+                        reps: r.reps,
+                        estimated1RM: r.estimated1RM,
+                        note: r.note || ''
+                    }));
+                    ex.updatedAt = nowIso;
+                    tabModified = true;
+                }
+            });
+            if (tabModified) {
+                tab.updatedAt = nowIso;
+            }
+        });
+    });
+}
+
+function appendRecordToGroup(sourceExercise, recordData) {
+    const groupId = ensureExerciseRecordGroupId(sourceExercise);
+    const currentUnified = getUnifiedRecordsForGroup(groupId);
+    const nextRecord = normalizeRecordEntry(recordData, generateId('rec'));
+    const updatedList = [...currentUnified, nextRecord];
+    syncGroupRecordsEverywhere(groupId, updatedList);
+    return updatedList.length;
 }
 
 function getOtherProfileExercises(currentTabId = null) {
@@ -167,8 +204,10 @@ function getOtherProfileExercises(currentTabId = null) {
             if (currentTabId && tab.id === currentTabId) return;
             (tab.exercises || []).forEach(ex => {
                 const grpId = ensureExerciseRecordGroupId(ex);
-                const latest = (ex.records && ex.records.length > 0)
-                    ? ex.records[ex.records.length - 1]
+                const unifiedRecords = getUnifiedRecordsForGroup(grpId);
+                const recordsSource = unifiedRecords.length > 0 ? unifiedRecords : (ex.records || []);
+                const latest = recordsSource.length > 0
+                    ? recordsSource[recordsSource.length - 1]
                     : null;
 
                 results.push({
@@ -180,7 +219,7 @@ function getOtherProfileExercises(currentTabId = null) {
                     displayUnit: getExerciseDisplayUnit(ex),
                     latestWeight: latest ? latest.weight : 0,
                     latestReps: latest ? latest.reps : 10,
-                    recordsCount: (ex.records || []).length,
+                    recordsCount: recordsSource.length,
                     isDuplicateGroup: seenGroups.has(grpId)
                 });
                 seenGroups.add(grpId);
@@ -220,23 +259,7 @@ function migrateAndNormalizeState(rawInput) {
             const rawExercises = Array.isArray(tab.exercises) ? tab.exercises : [];
             const normalizedExercises = rawExercises.map((ex, eIdx) => {
                 const rawRecords = Array.isArray(ex.records) ? ex.records : [];
-                const normalizedRecords = rawRecords.map((rec, rIdx) => {
-                    const w = parseFloat(rec.weight) || 0;
-                    const r = parseInt(rec.reps, 10) || 1;
-                    const est = (typeof rec.estimated1RM === 'number' && !isNaN(rec.estimated1RM))
-                        ? rec.estimated1RM
-                        : calculate1RM(w, r);
-
-                    return {
-                        ...rec,
-                        id: rec.id || generateId(`rec_${rIdx}`),
-                        timestamp: rec.timestamp || nowIso,
-                        weight: w,
-                        reps: r,
-                        estimated1RM: est,
-                        note: typeof rec.note === 'string' ? rec.note.trim() : ''
-                    };
-                });
+                const normalizedRecords = rawRecords.map((rec, rIdx) => normalizeRecordEntry(rec, generateId(`rec_${rIdx}`)));
 
                 const exDisplayUnit = (ex.displayUnit === 'kg' || ex.displayUnit === 'lbs')
                     ? ex.displayUnit
@@ -954,7 +977,7 @@ function logSameSet(exerciseId) {
     const tab = getActiveTab();
     if (!tab) return;
     const ex = tab.exercises.find(e => e.id === exerciseId);
-    if (!ex || ex.records.length === 0) return;
+    if (!ex || !Array.isArray(ex.records) || ex.records.length === 0) return;
 
     const latest = ex.records[ex.records.length - 1];
     const exUnit = getExerciseDisplayUnit(ex);
@@ -1247,6 +1270,7 @@ function renderHistoryList(exercise, unit) {
 
 function deleteSingleRecord(exerciseId, recordId) {
     const tab = getActiveTab();
+    if (!tab) return;
     const ex = tab.exercises.find(e => e.id === exerciseId);
     if (!ex) return;
 
@@ -1255,8 +1279,14 @@ function deleteSingleRecord(exerciseId, recordId) {
         return;
     }
 
-    ex.records = ex.records.filter(r => r.id !== recordId);
-    ex.updatedAt = new Date().toISOString();
+    const filtered = ex.records.filter(r => r.id !== recordId);
+    if (ex.recordGroupId) {
+        syncGroupRecordsEverywhere(ex.recordGroupId, filtered);
+    } else {
+        ex.records = filtered;
+        ex.updatedAt = new Date().toISOString();
+    }
+
     saveState();
     renderExercises();
     openChartModal(exerciseId);
@@ -1526,18 +1556,7 @@ function handleAddExercise(event) {
 
     const isLinked = Boolean(selectedSourceRecordGroupId);
     const recordGroupId = selectedSourceRecordGroupId || generateId('grp');
-    const sourceEx = isLinked ? findSourceExerciseByGroupId(recordGroupId) : null;
-
-    const copiedHistory = (sourceEx && Array.isArray(sourceEx.records))
-        ? sourceEx.records.map(r => ({
-            id: generateId('rec'),
-            timestamp: r.timestamp,
-            weight: r.weight,
-            reps: r.reps,
-            estimated1RM: typeof r.estimated1RM === 'number' ? r.estimated1RM : calculate1RM(r.weight, r.reps),
-            note: r.note || ''
-        }))
-        : [];
+    const existingGroupRecords = isLinked ? getUnifiedRecordsForGroup(recordGroupId) : [];
 
     const firstSetRecord = {
         id: generateId('rec'),
@@ -1548,6 +1567,10 @@ function handleAddExercise(event) {
         note: note
     };
 
+    const initialRecords = isLinked
+        ? [...existingGroupRecords, firstSetRecord]
+        : [firstSetRecord];
+
     const newEx = {
         id: generateId('ex'),
         recordGroupId: recordGroupId,
@@ -1556,14 +1579,14 @@ function handleAddExercise(event) {
         displayUnit: newExInputUnit,
         createdAt: nowIso,
         updatedAt: nowIso,
-        records: [...copiedHistory, firstSetRecord]
+        records: initialRecords
     };
 
     tab.exercises.push(newEx);
     tab.updatedAt = nowIso;
 
     if (isLinked) {
-        appendRecordToGroup(newEx, firstSetRecord);
+        syncGroupRecordsEverywhere(recordGroupId, initialRecords);
     }
 
     selectedSourceRecordGroupId = null;
