@@ -36,6 +36,7 @@ let quickExactLbs = 0;
 let newExInputUnit = 'lbs';
 let newExExactLbs = 90;
 let selectedSourceRecordGroupId = null;
+let selectedSourceExerciseName = '';
 
 // =========================================================================
 // BİRİM DÖNÜŞÜM YARDIMCILARI (KAYIPSIZ & HASSAS)
@@ -131,7 +132,9 @@ function normalizeRecordEntry(rec, fallbackId = null) {
 
 function getUnifiedRecordsForGroup(groupId) {
     if (!groupId || !appState) return [];
-    const uniqueMap = new Map();
+    const seenIds = new Set();
+    const seenSignatures = new Set();
+    const collected = [];
 
     (appState.profiles || []).forEach(prof => {
         (prof.tabs || []).forEach(tab => {
@@ -139,16 +142,17 @@ function getUnifiedRecordsForGroup(groupId) {
                 if (ex.recordGroupId !== groupId) return;
                 (ex.records || []).forEach(rec => {
                     const norm = normalizeRecordEntry(rec);
-                    const dedupKey = `${norm.timestamp}|${norm.weight}|${norm.reps}|${norm.note}`;
-                    if (!uniqueMap.has(dedupKey)) {
-                        uniqueMap.set(dedupKey, norm);
-                    }
+                    const sig = `${norm.timestamp}|${norm.weight}|${norm.reps}|${norm.note}`;
+                    if (seenIds.has(norm.id) || seenSignatures.has(sig)) return;
+                    seenIds.add(norm.id);
+                    seenSignatures.add(sig);
+                    collected.push(norm);
                 });
             });
         });
     });
 
-    return Array.from(uniqueMap.values()).sort((a, b) => {
+    return collected.sort((a, b) => {
         const tA = new Date(a.timestamp).getTime() || 0;
         const tB = new Date(b.timestamp).getTime() || 0;
         return tA - tB;
@@ -168,7 +172,7 @@ function syncGroupRecordsEverywhere(groupId, recordsList) {
             (tab.exercises || []).forEach(ex => {
                 if (ex.recordGroupId === groupId) {
                     ex.records = sorted.map(r => ({
-                        id: r.id || generateId('rec'),
+                        id: r.id,
                         timestamp: r.timestamp,
                         weight: r.weight,
                         reps: r.reps,
@@ -183,6 +187,30 @@ function syncGroupRecordsEverywhere(groupId, recordsList) {
                 tab.updatedAt = nowIso;
             }
         });
+    });
+}
+
+// Uygulama açılışında aynı recordGroupId'ye sahip kopyaların eksik kayıtlarını tamamlar
+function syncAllLinkedGroups() {
+    if (!appState || !Array.isArray(appState.profiles)) return;
+    const groupCounts = new Map();
+
+    appState.profiles.forEach(prof => {
+        (prof.tabs || []).forEach(tab => {
+            (tab.exercises || []).forEach(ex => {
+                if (!ex.recordGroupId) return;
+                groupCounts.set(ex.recordGroupId, (groupCounts.get(ex.recordGroupId) || 0) + 1);
+            });
+        });
+    });
+
+    groupCounts.forEach((count, groupId) => {
+        if (count > 1) {
+            const unified = getUnifiedRecordsForGroup(groupId);
+            if (unified.length > 0) {
+                syncGroupRecordsEverywhere(groupId, unified);
+            }
+        }
     });
 }
 
@@ -204,6 +232,9 @@ function getOtherProfileExercises(currentTabId = null) {
             if (currentTabId && tab.id === currentTabId) return;
             (tab.exercises || []).forEach(ex => {
                 const grpId = ensureExerciseRecordGroupId(ex);
+                if (seenGroups.has(grpId)) return;
+                seenGroups.add(grpId);
+
                 const unifiedRecords = getUnifiedRecordsForGroup(grpId);
                 const recordsSource = unifiedRecords.length > 0 ? unifiedRecords : (ex.records || []);
                 const latest = recordsSource.length > 0
@@ -219,10 +250,8 @@ function getOtherProfileExercises(currentTabId = null) {
                     displayUnit: getExerciseDisplayUnit(ex),
                     latestWeight: latest ? latest.weight : 0,
                     latestReps: latest ? latest.reps : 10,
-                    recordsCount: recordsSource.length,
-                    isDuplicateGroup: seenGroups.has(grpId)
+                    recordsCount: recordsSource.length
                 });
-                seenGroups.add(grpId);
             });
         });
     });
@@ -456,6 +485,7 @@ function loadState() {
         }
 
         appState = migrateAndNormalizeState(parsed);
+        syncAllLinkedGroups();
         saveState();
     } catch (e) {
         console.error('Veri yükleme hatası:', e);
@@ -1437,7 +1467,17 @@ function confirmDeleteTab() {
 
 function openAddExerciseModal() {
     selectedSourceRecordGroupId = null;
-    document.getElementById('newExName').value = '';
+    selectedSourceExerciseName = '';
+    const nameInput = document.getElementById('newExName');
+    nameInput.value = '';
+    nameInput.oninput = () => {
+        if (selectedSourceRecordGroupId && nameInput.value.trim() !== selectedSourceExerciseName) {
+            selectedSourceRecordGroupId = null;
+            selectedSourceExerciseName = '';
+            renderOtherProfileExercisePicker();
+        }
+    };
+
     const noteEl = document.getElementById('newExNote');
     if (noteEl) noteEl.value = '';
     newExInputUnit = getDisplayUnit();
@@ -1488,6 +1528,7 @@ function renderOtherProfileExercisePicker() {
 
 function selectExerciseFromOtherProfile(item) {
     selectedSourceRecordGroupId = item.recordGroupId;
+    selectedSourceExerciseName = item.name;
     document.getElementById('newExName').value = item.name;
     newExInputUnit = item.displayUnit || getDisplayUnit();
     newExExactLbs = parseFloat(item.latestWeight) || 0;
@@ -1558,18 +1599,27 @@ function handleAddExercise(event) {
     const recordGroupId = selectedSourceRecordGroupId || generateId('grp');
     const existingGroupRecords = isLinked ? getUnifiedRecordsForGroup(recordGroupId) : [];
 
-    const firstSetRecord = {
-        id: generateId('rec'),
-        timestamp: nowIso,
-        weight: weightLbs,
-        reps: reps,
-        estimated1RM: calculate1RM(weightLbs, reps),
-        note: note
-    };
-
-    const initialRecords = isLinked
-        ? [...existingGroupRecords, firstSetRecord]
-        : [firstSetRecord];
+    // Bağlantılı egzersizde mevcut tüm geçmiş kayıtları birebir aktar; fazladan sahte set ekleme
+    let initialRecords;
+    if (isLinked && existingGroupRecords.length > 0) {
+        initialRecords = existingGroupRecords.map(r => ({
+            id: r.id,
+            timestamp: r.timestamp,
+            weight: r.weight,
+            reps: r.reps,
+            estimated1RM: r.estimated1RM,
+            note: r.note || ''
+        }));
+    } else {
+        initialRecords = [{
+            id: generateId('rec'),
+            timestamp: nowIso,
+            weight: weightLbs,
+            reps: reps,
+            estimated1RM: calculate1RM(weightLbs, reps),
+            note: note
+        }];
+    }
 
     const newEx = {
         id: generateId('ex'),
@@ -1590,10 +1640,16 @@ function handleAddExercise(event) {
     }
 
     selectedSourceRecordGroupId = null;
+    selectedSourceExerciseName = '';
     saveState();
     closeModal('addExerciseModal');
     renderExercises();
-    showToast(`"${name}" (${formatWeightWithUnit(weightLbs, newExInputUnit)}) eklendi!`);
+
+    if (isLinked && existingGroupRecords.length > 0) {
+        showToast(`"${name}" bağlandı (${initialRecords.length} geçmiş kayıt aktarıldı)!`);
+    } else {
+        showToast(`"${name}" (${formatWeightWithUnit(weightLbs, newExInputUnit)}) eklendi!`);
+    }
 }
 
 function confirmDeleteExercise() {
@@ -1644,6 +1700,7 @@ function importData(event, onSuccessCallback = null) {
             const parsed = JSON.parse(e.target.result);
             if (parsed && Array.isArray(parsed.profiles)) {
                 appState = migrateAndNormalizeState(parsed);
+                syncAllLinkedGroups();
                 saveState();
                 renderApp();
                 if (typeof onSuccessCallback === 'function') onSuccessCallback();
@@ -1958,6 +2015,7 @@ function createExerciseReportCardCanvas(profileName, tabName, exercise) {
             options: {
                 responsive: false,
                 animation: false,
+                devicePixelRatio: 2,
                 layout: { padding: { top: 26, right: 18, left: 8, bottom: 4 } },
                 plugins: { legend: { display: false }, tooltip: { enabled: false } },
                 scales: {
@@ -1976,7 +2034,7 @@ function createExerciseReportCardCanvas(profileName, tabName, exercise) {
             plugins: [valueLabelsPlugin]
         });
 
-        ctx.drawImage(tempChartCanvas, chartBoxX + 16, chartBoxY + 48);
+        ctx.drawImage(tempChartCanvas, chartBoxX + 16, chartBoxY + 48, chartBoxW - 32, chartBoxH - 64);
         offscreenChart.destroy();
     }
 
