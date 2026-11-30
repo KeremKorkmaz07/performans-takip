@@ -1,0 +1,56 @@
+/* Kaydırma çubuğu gizleme (Sekmeler için) */
+.no-scrollbar::-webkit-scrollbar {
+    display: none;
+}
+.no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+
+/* Dokunmatik cihazlarda vurgulama rengini kaldır */
+* {
+    -webkit-tap-highlight-color: transparent;
+}
+
+/* Modal animasyonları */
+@keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes slideUp {
+    from { opacity: 0; transform: translateY(16px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-fade-in {
+    animation: fadeIn 0.2s ease-out forwards;
+}
+
+.animate-slide-up {
+    animation: slideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Takvim & Seri özelleştirilebilir renk değişkenleri */
+:root {
+    --streak-active-day: #10b981;
+    --streak-week-goal: #059669;
+    --streak-flame: #f59e0b;
+}
+
+.calendar-day-active {
+    background-color: var(--streak-active-day);
+    color: #09090b;
+    font-weight: 800;
+    box-shadow: 0 4px 14px -2px color-mix(in srgb, var(--streak-active-day) 45%, transparent);
+}
+
+.week-goal-badge {
+    background-color: color-mix(in srgb, var(--streak-week-goal) 18%, transparent);
+    border-color: color-mix(in srgb, var(--streak-week-goal) 45%, transparent);
+    color: var(--streak-week-goal);
+}
+
+.streak-flame-accent {
+    color: var(--streak-flame);
+}
